@@ -2,6 +2,8 @@
 
 A FastAPI-based backend service for ingesting wearable events, computing daily aggregates, and providing ML-powered predictions for personalized longevity insights.
 
+**⚠️ PostgreSQL Required**: This application requires PostgreSQL as the database backend.
+
 ## Features
 
 - **Event Ingestion**: Batch ingestion of wearable events (heart rate, steps, sleep)
@@ -9,6 +11,7 @@ A FastAPI-based backend service for ingesting wearable events, computing daily a
 - **Machine Learning**: Binary classifier for predicting low energy days
 - **Real-time Streaming**: Server-Sent Events (SSE) for live aggregate updates
 - **Async Architecture**: Built with FastAPI, SQLAlchemy 2.0 async, and asyncpg
+- **PostgreSQL Storage**: Full PostgreSQL integration with advanced features
 - **Containerized**: Docker and Docker Compose support
 - **Type Safety**: Comprehensive Pydantic models and type hints
 - **Testing**: Pytest suite with async support
@@ -17,19 +20,19 @@ A FastAPI-based backend service for ingesting wearable events, computing daily a
 
 ```
 ├── main.py              # FastAPI application and endpoints
-├── models.py            # SQLAlchemy database models
+├── models.py            # SQLAlchemy database models (PostgreSQL)
 ├── schemas.py           # Pydantic request/response models
-├── database.py          # Database connection and session management
+├── database.py          # PostgreSQL connection and session management
 ├── ml.py                # Machine learning service
 ├── test_main.py         # Pytest test suite
 ├── Dockerfile           # Container image definition
-├── docker-compose.yml   # Multi-service orchestration
+├── docker-compose.yml   # Multi-service orchestration (PostgreSQL + App)
 └── requirements.txt     # Python dependencies
 ```
 
-## Quick Start
+## Quick Start (Recommended)
 
-### Using Docker Compose (Recommended)
+### Using Docker Compose with PostgreSQL
 
 1. **Clone and start services**:
    ```bash
@@ -38,25 +41,33 @@ A FastAPI-based backend service for ingesting wearable events, computing daily a
    docker-compose up --build
    ```
 
-2. **Access the API**:
+2. **Wait for services to start**:
+   - PostgreSQL will initialize first
+   - App will connect once PostgreSQL is ready
+
+3. **Access the API**:
    - API Documentation: http://localhost:8000/docs
    - Health Check: http://localhost:8000/health
 
-### Local Development
+### Local Development with PostgreSQL
 
-1. **Install dependencies**:
+1. **Start PostgreSQL**:
    ```bash
-   pip install -r requirements.txt
-   ```
-
-2. **Start PostgreSQL**:
-   ```bash
-   # Using Docker
-   docker run -d --name postgres \
+   # Option 1: Using Docker
+   docker run -d --name nuraxi-postgres \
      -e POSTGRES_DB=nuraxi \
      -e POSTGRES_USER=postgres \
      -e POSTGRES_PASSWORD=password \
      -p 5432:5432 postgres:15.4-alpine
+
+   # Option 2: Using local PostgreSQL installation
+   # Ensure PostgreSQL is running and create database:
+   createdb nuraxi
+   ```
+
+2. **Install Python dependencies**:
+   ```bash
+   pip install -r requirements.txt
    ```
 
 3. **Set environment variables**:
@@ -69,6 +80,51 @@ A FastAPI-based backend service for ingesting wearable events, computing daily a
    ```bash
    uvicorn main:app --reload --host 0.0.0.0 --port 8000
    ```
+
+## PostgreSQL Database Schema
+
+The application automatically creates the following tables on startup:
+
+### Events Table
+```sql
+CREATE TABLE events (
+    id SERIAL PRIMARY KEY,
+    user_id UUID NOT NULL,
+    timestamp TIMESTAMPTZ NOT NULL,
+    event_type VARCHAR(50) NOT NULL CHECK (event_type IN ('heart_rate', 'steps', 'sleep')),
+    value NUMERIC NOT NULL
+);
+
+-- Indexes for performance
+CREATE INDEX idx_events_user_timestamp ON events (user_id, timestamp);
+CREATE INDEX idx_events_user_type_timestamp ON events (user_id, event_type, timestamp);
+```
+
+### Daily Aggregates Table
+```sql
+CREATE TABLE daily_aggregates (
+    user_id UUID,
+    date DATE,
+    steps_total INTEGER DEFAULT 0,
+    hr_avg FLOAT DEFAULT 0.0,
+    sleep_minutes INTEGER DEFAULT 0,
+    computed_at TIMESTAMPTZ DEFAULT NOW(),
+    PRIMARY KEY (user_id, date)
+);
+```
+
+### Model Registry Table
+```sql
+CREATE TABLE model_registry (
+    id SERIAL PRIMARY KEY,
+    version VARCHAR(100) UNIQUE NOT NULL,
+    path TEXT NOT NULL,
+    metrics JSONB,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX idx_model_created_at ON model_registry (created_at);
+```
 
 ## API Endpoints
 
@@ -136,13 +192,18 @@ GET /v1/stream/{user_id}
 Accept: text/event-stream
 ```
 
-## Testing
+## Testing with PostgreSQL
 
-Run the test suite:
-
+### Run Tests with Local PostgreSQL
 ```bash
+# Create test database
+createdb nuraxi_test
+
+# Set test database URL
+export TEST_DATABASE_URL="postgresql+asyncpg://postgres:password@localhost:5432/nuraxi_test"
+
 # Install test dependencies
-pip install pytest pytest-asyncio httpx aiosqlite
+pip install pytest pytest-asyncio httpx
 
 # Run tests
 pytest test_main.py -v
@@ -151,120 +212,164 @@ pytest test_main.py -v
 pytest test_main.py --cov=. --cov-report=html
 ```
 
+### Run Tests with Docker PostgreSQL
+```bash
+# Start test PostgreSQL container
+docker run -d --name test-postgres \
+  -e POSTGRES_DB=nuraxi_test \
+  -e POSTGRES_USER=postgres \
+  -e POSTGRES_PASSWORD=password \
+  -p 5433:5432 postgres:15.4-alpine
+
+# Set test database URL
+export TEST_DATABASE_URL="postgresql+asyncpg://postgres:password@localhost:5433/nuraxi_test"
+
+# Run tests
+pytest test_main.py -v
+```
+
 ## Environment Variables
 
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `DATABASE_URL` | PostgreSQL connection string | `postgresql+asyncpg://postgres:password@localhost:5432/nuraxi` |
+| `TEST_DATABASE_URL` | PostgreSQL test database connection | `postgresql+asyncpg://postgres:password@localhost:5432/nuraxi_test` |
 | `MODELS_DIR` | Directory for ML model storage | `/app/models` |
 
-## Database Schema
+## PostgreSQL Features Used
 
-### Events Table
-- `id` (PK): Auto-incrementing integer
-- `user_id`: UUID of the user
-- `timestamp`: Timestamptz with timezone info
-- `event_type`: Enum (heart_rate, steps, sleep)
-- `value`: Numeric value of the event
+### Advanced Data Types
+- **UUID**: For user identifiers with proper indexing
+- **TIMESTAMPTZ**: Timezone-aware timestamps for global users
+- **JSONB**: Flexible storage for ML model metrics
+- **NUMERIC**: Precise decimal values for sensor data
 
-### Daily Aggregates Table
-- `user_id`, `date` (Composite PK): User and date
-- `steps_total`: Sum of daily steps
-- `hr_avg`: Average heart rate
-- `sleep_minutes`: Total sleep minutes
-- `computed_at`: Computation timestamp
+### Performance Optimizations
+- **Composite Indexes**: Multi-column indexes for complex queries
+- **Connection Pooling**: Async connection management
+- **Query Optimization**: Efficient aggregation queries using SQL functions
 
-### Model Registry Table
-- `id` (PK): Auto-incrementing integer
-- `version`: Model version string
-- `path`: File path to saved model
-- `metrics`: JSONB with model performance metrics
-- `created_at`: Model creation timestamp
+### Data Integrity
+- **Primary Keys**: Natural composite keys for aggregates
+- **Foreign Key Constraints**: Data consistency (can be added)
+- **Check Constraints**: Event type validation
+- **Unique Constraints**: Model version uniqueness
 
-## Machine Learning
+## Machine Learning with PostgreSQL
 
-The service uses scikit-learn to train binary classifiers for predicting "low energy next day" based on:
-- **Features**: steps_total, hr_avg, sleep_minutes
-- **Models**: Logistic Regression and HistGradientBoosting
-- **Selection**: Best performing model on validation set
-- **Persistence**: Models saved with joblib to disk
-- **Versioning**: Timestamp-based version management
+The ML component leverages PostgreSQL for:
+- **Training Data Storage**: Historical aggregates for model training
+- **Model Metadata**: Version tracking and performance metrics in JSONB
+- **Feature Engineering**: SQL-based aggregate computations
+- **Prediction Logging**: Store predictions for analysis (optional)
 
-## Real-time Features
+## Deployment
 
-Server-Sent Events (SSE) provide real-time updates:
-- Automatic notifications when aggregates are computed
-- Persistent connections with keepalive
-- Per-user event streams
-- Proper SSE formatting with double newline terminators
+### Production PostgreSQL Setup
+```bash
+# Using managed PostgreSQL (recommended)
+export DATABASE_URL="postgresql+asyncpg://user:password@your-postgres-host:5432/nuraxi"
+
+# Or using Docker with persistent volumes
+docker run -d --name nuraxi-postgres \
+  -e POSTGRES_DB=nuraxi \
+  -e POSTGRES_USER=nuraxi_user \
+  -e POSTGRES_PASSWORD=secure_password \
+  -v postgres_data:/var/lib/postgresql/data \
+  -p 5432:5432 postgres:15.4-alpine
+```
+
+### Health Checks
+The application includes PostgreSQL-specific health checks:
+- Database connectivity verification
+- Table existence validation
+- Connection pool status
 
 ## Performance Considerations
 
-- **Async Operations**: All database operations use async/await
-- **Connection Pooling**: Configured for PostgreSQL async connections
-- **Indexing**: Optimized indexes on frequently queried columns
-- **Batch Processing**: Support for bulk event ingestion
-- **Idempotent Operations**: Safe aggregate recomputation
+### PostgreSQL Optimization
+- **Indexing Strategy**: Optimized for time-series queries
+- **Connection Pooling**: Async pooling with proper lifecycle management  
+- **Query Patterns**: Efficient aggregation using SQL functions
+- **Bulk Operations**: Batch inserts for better throughput
 
-## Security Notes
-
-- **Model Persistence**: Using joblib for model serialization (consider skops.io for enhanced security)
-- **Input Validation**: Comprehensive Pydantic validation
-- **Error Handling**: Proper exception handling and logging
-- **Container Security**: Non-root user in Docker container
-
-## Monitoring and Logging
-
-- **Health Checks**: Built-in health check endpoint
-- **Structured Logging**: Comprehensive logging throughout the application
-- **Metrics**: Model performance metrics stored and tracked
-- **Error Tracking**: Detailed error messages and stack traces
-
-## Development Notes
-
-- **Type Safety**: Full type hints and Pydantic models
-- **Code Organization**: Clear separation of concerns
-- **Documentation**: OpenAPI/Swagger documentation at `/docs`
-- **Testing**: Comprehensive test coverage with async support
-- **Standards**: Follows FastAPI and SQLAlchemy best practices
+### Scaling PostgreSQL
+- **Read Replicas**: Scale read operations for large datasets
+- **Partitioning**: Time-based partitioning for events table
+- **Connection Limits**: Proper connection pool sizing
+- **Monitoring**: PostgreSQL-specific metrics and alerts
 
 ## Troubleshooting
 
-### Common Issues
+### PostgreSQL Connection Issues
 
-1. **Database Connection Errors**:
-   - Ensure PostgreSQL is running
-   - Check DATABASE_URL environment variable
-   - Verify network connectivity in Docker
+1. **Connection Refused**:
+   ```bash
+   # Check PostgreSQL is running
+   docker ps | grep postgres
+   # Or for local installation
+   pg_isready -h localhost -p 5432
+   ```
 
-2. **Model Training Failures**:
-   - Check models directory permissions
-   - Ensure sufficient training data (minimum 4 samples)
-   - Review logs for detailed error messages
+2. **Authentication Failed**:
+   ```bash
+   # Verify credentials in DATABASE_URL
+   echo $DATABASE_URL
+   # Test connection
+   psql $DATABASE_URL -c "SELECT 1;"
+   ```
 
-3. **SSE Connection Issues**:
-   - Verify proper SSE client implementation
-   - Check firewall and proxy settings
-   - Monitor connection logs
+3. **Database Not Found**:
+   ```bash
+   # Create database
+   createdb nuraxi
+   # Or using SQL
+   psql -c "CREATE DATABASE nuraxi;"
+   ```
 
-### Logs and Debugging
+4. **Permission Errors**:
+   ```bash
+   # Grant permissions to user
+   psql -c "GRANT ALL PRIVILEGES ON DATABASE nuraxi TO your_user;"
+   ```
 
-View application logs:
-```bash
-# Docker Compose
-docker-compose logs app
+### Performance Troubleshooting
 
-# Local development
-# Logs are output to stdout/stderr
-```
+1. **Slow Queries**:
+   ```sql
+   -- Enable query logging
+   SET log_statement = 'all';
+   -- Check running queries
+   SELECT * FROM pg_stat_activity WHERE state = 'active';
+   ```
+
+2. **Connection Pool Issues**:
+   ```bash
+   # Check connection limits
+   psql -c "SELECT * FROM pg_stat_database WHERE datname = 'nuraxi';"
+   ```
+
+## Security Considerations
+
+### PostgreSQL Security
+- **Connection Encryption**: Use SSL in production
+- **User Permissions**: Principle of least privilege
+- **Network Security**: Firewall rules for database access
+- **Backup Strategy**: Regular automated backups
+
+### Application Security
+- **SQL Injection**: Protected by SQLAlchemy ORM
+- **Connection Strings**: Secure environment variable storage
+- **Model Persistence**: Consider skops.io instead of joblib for production
 
 ## Contributing
 
 1. Fork the repository
-2. Create a feature branch
-3. Add tests for new functionality
-4. Ensure all tests pass
-5. Submit a pull request
+2. Set up PostgreSQL locally or use Docker
+3. Create a feature branch
+4. Add tests for new functionality
+5. Ensure all tests pass with PostgreSQL
+6. Submit a pull request
 
 ## License
 

@@ -6,15 +6,22 @@ from models import Base
 
 logger = logging.getLogger(__name__)
 
-# Use SQLite for development
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./nuraxi.db")
+# PostgreSQL is required - no SQLite fallback
+DATABASE_URL = os.getenv(
+    "DATABASE_URL", 
+    "postgresql+asyncpg://postgres:password@localhost:5432/nuraxi"
+)
+
+# Ensure we're using PostgreSQL
+if not DATABASE_URL.startswith("postgresql"):
+    raise ValueError("DATABASE_URL must be a PostgreSQL connection string (postgresql://...)")
 
 engine = create_async_engine(
     DATABASE_URL,
     echo=False,
-    poolclass=NullPool,
+    pool_pre_ping=True,
+    pool_recycle=300,
     future=True,
-    connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 )
 
 AsyncSessionLocal = async_sessionmaker(
@@ -37,6 +44,7 @@ async def get_db() -> AsyncSession:
             await session.close()
 
 async def init_db():
+    """Initialize database tables"""
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
@@ -46,5 +54,6 @@ async def init_db():
         raise
 
 async def close_db():
+    """Close database connections"""
     await engine.dispose()
     logger.info("Database connections closed")

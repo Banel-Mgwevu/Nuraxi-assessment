@@ -1,5 +1,6 @@
 import pytest
 import asyncio
+import os
 from datetime import datetime, date
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
@@ -11,15 +12,29 @@ from database import get_db
 from models import Base
 from ml import MLService
 
-# Test database URL (in-memory SQLite)
-TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+# Test database URL - use PostgreSQL test database or SQLite for CI
+TEST_DATABASE_URL = os.getenv(
+    "TEST_DATABASE_URL", 
+    "postgresql+asyncpg://postgres:password@localhost:5432/nuraxi_test"
+)
+
+# Fallback to SQLite only for CI environments where PostgreSQL isn't available
+if os.getenv("CI") or os.getenv("GITHUB_ACTIONS"):
+    TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
 # Create test engine
-test_engine = create_async_engine(
-    TEST_DATABASE_URL,
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
+if TEST_DATABASE_URL.startswith("sqlite"):
+    test_engine = create_async_engine(
+        TEST_DATABASE_URL,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+else:
+    test_engine = create_async_engine(
+        TEST_DATABASE_URL,
+        pool_pre_ping=True,
+        echo=False,
+    )
 
 TestingSessionLocal = async_sessionmaker(
     bind=test_engine,
@@ -49,8 +64,10 @@ async def setup_database():
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield
+    # Clean up
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
+    await test_engine.dispose()
 
 @pytest.fixture
 def client():

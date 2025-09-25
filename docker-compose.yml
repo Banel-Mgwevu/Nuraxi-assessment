@@ -7,15 +7,30 @@ services:
       POSTGRES_DB: nuraxi
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password
+      # Performance optimizations for development
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./init-db:/docker-entrypoint-initdb.d/
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nuraxi"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 30s
+    command: >
+      postgres
+      -c shared_preload_libraries=pg_stat_statements
+      -c pg_stat_statements.track=all
+      -c max_connections=200
+      -c shared_buffers=128MB
+      -c effective_cache_size=512MB
+      -c maintenance_work_mem=64MB
+      -c checkpoint_completion_target=0.7
+      -c wal_buffers=16MB
+      -c default_statistics_target=100
 
   app:
     build: .
@@ -24,8 +39,11 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:password@db:5432/nuraxi
       MODELS_DIR: /app/models
+      PYTHONUNBUFFERED: 1
+      LOG_LEVEL: INFO
     volumes:
       - ./models:/app/models
+      - ./logs:/app/logs
     depends_on:
       db:
         condition: service_healthy
@@ -35,6 +53,26 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+      start_period: 40s
+
+  # Optional: pgAdmin for database management
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@nuraxi.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    ports:
+      - "5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      - db
+    profiles:
+      - dev  # Only run with: docker-compose --profile dev up
 
 volumes:
   postgres_data:
+    driver: local
+  pgadmin_data:
+    driver: local
